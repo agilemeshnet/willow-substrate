@@ -112,6 +112,7 @@ class ReflectionsRunnerTests(unittest.TestCase):
 
             # Two sessions -> two meditations, all drafted by the mock.
             self.assertEqual(stats["meditations"], 2)
+            self.assertEqual(stats["fallbacks"], 0)
             self.assertEqual(len(meditator.calls), 2)
 
             meditations = [
@@ -130,6 +131,86 @@ class ReflectionsRunnerTests(unittest.TestCase):
                     meditation.derived_from,
                     "LLM-drafted meditation must still carry derived_from links",
                 )
+
+    def test_reflections_fall_back_to_extractive_when_meditator_raises(self):
+        """A meditator raising RuntimeError for every session must trigger
+        fallback to the deterministic extractive summariser for each,
+        so the run finishes and every session still contributes evidence.
+        The fallbacks counter reports how much of the reflection channel
+        came from the fallback path instead of the LLM."""
+        class AlwaysFailsMeditator:
+            def draft(self, session_id, events):
+                raise RuntimeError(
+                    f"synthetic CLI failure for session {session_id}"
+                )
+
+        conv = _fake_conversation()
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EventStore(Path(tmp))
+            ingest_into_store(store, conv)
+            stats = _run_reflections(
+                store, conv, meditator=AlwaysFailsMeditator(),
+            )
+
+            # Two sessions -> two meditations via fallback -> two fallbacks.
+            self.assertEqual(stats["meditations"], 2)
+            self.assertEqual(stats["fallbacks"], 2)
+
+            meditations = [
+                e
+                for e in store.events(limit=100, active_only=True)
+                if e.kind == "meditation"
+            ]
+            self.assertEqual(len(meditations), 2)
+            for meditation in meditations:
+                # Fallback path uses the deterministic summariser, so the
+                # generator tag is 'extractive-v1', NOT the failing class.
+                self.assertEqual(
+                    meditation.metadata.get("generator"),
+                    "extractive-v1",
+                )
+                self.assertTrue(meditation.derived_from)
+
+    def test_reflections_fallback_is_per_session_not_run_wide(self):
+        """A meditator that raises for only ONE session must fall back
+        for that session and continue serving fresh drafts elsewhere.
+        Verifies mixed coverage: some meditations tagged Mock..., others
+        tagged extractive-v1."""
+        class FlakyMeditator:
+            def __init__(self, failing_session_ids):
+                self.failing = set(failing_session_ids)
+                self.calls = []
+            def draft(self, session_id, events):
+                self.calls.append(session_id)
+                if session_id in self.failing:
+                    raise RuntimeError(f"failing on {session_id}")
+                return f"draft for {session_id}"
+
+        conv = _fake_conversation()
+        with tempfile.TemporaryDirectory() as tmp:
+            store = EventStore(Path(tmp))
+            ingest_into_store(store, conv)
+            # Fail the second session's draft; first must still succeed.
+            session_list = list({t.session_index for t in conv.turns})
+            second_session = f"{conv.conversation_id}:s{sorted(session_list)[1]}"
+            meditator = FlakyMeditator([second_session])
+            stats = _run_reflections(store, conv, meditator=meditator)
+
+            self.assertEqual(stats["meditations"], 2)
+            self.assertEqual(stats["fallbacks"], 1)
+
+            meditations = [
+                e
+                for e in store.events(limit=100, active_only=True)
+                if e.kind == "meditation"
+            ]
+            self.assertEqual(len(meditations), 2)
+            generators = sorted(
+                m.metadata.get("generator") for m in meditations
+            )
+            self.assertEqual(
+                generators, ["FlakyMeditator", "extractive-v1"],
+            )
 
     def test_derived_from_for_looks_up_only_meditation_and_dream_kinds(self):
         conv = _fake_conversation()

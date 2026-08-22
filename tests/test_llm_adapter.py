@@ -228,14 +228,16 @@ class ClaudeCodeMeditatorTests(unittest.TestCase):
 
     def test_nonzero_exit_raises_runtimeerror_with_stderr_tail(self):
         """A crashed CLI must surface, not silently emit an empty
-        meditation. The error carries the last bit of stderr for triage."""
+        meditation. The error carries the last bit of stderr for triage.
+        max_retries=0 keeps this test focused on the raise, not the
+        retry loop (which has its own tests below)."""
         from unittest.mock import patch, MagicMock
         from willow_substrate.llm import ClaudeCodeMeditator
         completed = MagicMock(
             returncode=1, stdout="", stderr="authentication failed: run `claude login`",
         )
         with patch("subprocess.run", return_value=completed):
-            m = ClaudeCodeMeditator(cli_path="/x/claude")
+            m = ClaudeCodeMeditator(cli_path="/x/claude", max_retries=0)
             with self.assertRaises(RuntimeError) as ctx:
                 m.draft("chat", self.events)
         msg = str(ctx.exception)
@@ -244,7 +246,8 @@ class ClaudeCodeMeditatorTests(unittest.TestCase):
 
     def test_timeout_raises_runtimeerror(self):
         """A hung CLI must not block the substrate; surface the timeout
-        with the session id so the caller knows which meditation failed."""
+        with the session id so the caller knows which meditation failed.
+        max_retries=0 keeps this test focused on the raise."""
         import subprocess as sp
         from unittest.mock import patch
         from willow_substrate.llm import ClaudeCodeMeditator
@@ -252,11 +255,68 @@ class ClaudeCodeMeditatorTests(unittest.TestCase):
             "subprocess.run",
             side_effect=sp.TimeoutExpired(cmd="claude", timeout=1.0),
         ):
-            m = ClaudeCodeMeditator(cli_path="/x/claude", timeout_s=1)
+            m = ClaudeCodeMeditator(cli_path="/x/claude", timeout_s=1, max_retries=0)
             with self.assertRaises(RuntimeError) as ctx:
                 m.draft("chat", self.events)
         self.assertIn("timed out", str(ctx.exception).lower())
         self.assertIn("chat", str(ctx.exception))
+
+    def test_retries_on_nonzero_exit_then_succeeds(self):
+        """Two consecutive non-zero exits, third attempt returns a real
+        draft. draft() must NOT raise; the transient hiccup is absorbed."""
+        from unittest.mock import patch, MagicMock
+        from willow_substrate.llm import ClaudeCodeMeditator
+        bad = MagicMock(returncode=1, stdout="", stderr="rate limited")
+        good = MagicMock(returncode=0, stdout="A drafted meditation.\n", stderr="")
+        with patch(
+            "subprocess.run", side_effect=[bad, bad, good],
+        ) as run_mock:
+            m = ClaudeCodeMeditator(
+                cli_path="/x/claude",
+                max_retries=3,
+                initial_backoff_s=0.0,  # keep the test fast
+            )
+            got = m.draft("chat", self.events)
+        self.assertEqual(got, "A drafted meditation.")
+        self.assertEqual(run_mock.call_count, 3)
+
+    def test_retries_on_timeout_then_raises_after_exhaust(self):
+        """Every attempt times out. draft() must raise the final error
+        after max_retries + 1 attempts, and the message must show which
+        attempt gave up."""
+        import subprocess as sp
+        from unittest.mock import patch
+        from willow_substrate.llm import ClaudeCodeMeditator
+        with patch(
+            "subprocess.run",
+            side_effect=sp.TimeoutExpired(cmd="claude", timeout=1.0),
+        ) as run_mock:
+            m = ClaudeCodeMeditator(
+                cli_path="/x/claude",
+                timeout_s=1,
+                max_retries=2,
+                initial_backoff_s=0.0,
+            )
+            with self.assertRaises(RuntimeError) as ctx:
+                m.draft("chat", self.events)
+        # max_retries=2 means 3 attempts total.
+        self.assertEqual(run_mock.call_count, 3)
+        self.assertIn("attempt 3 of 3", str(ctx.exception))
+
+    def test_max_retries_zero_still_makes_one_attempt(self):
+        """max_retries=0 opts out of retries; the caller still gets the
+        single attempt (used by tests that don't care about retry behaviour
+        and by callers who prefer to wrap retry logic themselves)."""
+        from unittest.mock import patch, MagicMock
+        from willow_substrate.llm import ClaudeCodeMeditator
+        good = MagicMock(returncode=0, stdout="ok", stderr="")
+        with patch("subprocess.run", return_value=good) as run_mock:
+            m = ClaudeCodeMeditator(
+                cli_path="/x/claude", max_retries=0, initial_backoff_s=0.0,
+            )
+            got = m.draft("chat", self.events)
+        self.assertEqual(got, "ok")
+        self.assertEqual(run_mock.call_count, 1)
 
     def test_empty_stdout_falls_back_to_placeholder_not_empty_string(self):
         """If the model returned nothing, we still write a meditation event
