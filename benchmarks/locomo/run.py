@@ -240,9 +240,23 @@ def _run_reflections(
     non-stopwords and can dominate a hybrid reranker's default weights;
     abstractive drafts may not. See docs/BENCHMARK_LOCOMO.md.
 
-    Returns a small telemetry dict recorded in the run manifest.
+    When an LLM meditator is used and raises ``RuntimeError`` for one
+    session (transient CLI hiccup after every retry, subscription state,
+    a network partition), the runner falls back to the deterministic
+    extractive summariser for THAT session so the overall run finishes.
+    Fallback count is reported in the telemetry dict so the operator can
+    see how much of the reflection channel actually came from the LLM.
+
+    Returns a small telemetry dict recorded in the run manifest:
+    - ``meditations``: sessions that produced a meditation via the
+      requested path (LLM if one was supplied, extractive otherwise).
+    - ``fallbacks``: sessions where the LLM meditator raised and the
+      runner fell back to extractive for that session. Zero when no
+      meditator was supplied (nothing to fall back from).
+    - ``dreams``: cross-session dreams generated after all meditations.
     """
     meditations = 0
+    fallbacks = 0
     for session_id in session_ids_for(conversation):
         try:
             meditate(store, session_id, meditator=meditator)
@@ -250,10 +264,28 @@ def _run_reflections(
         except ValueError:
             # Empty session (all turns dropped as blank); skip cleanly.
             pass
+        except RuntimeError:
+            # LLM meditator gave up after retries. Fall back to the
+            # deterministic extractive summariser so the run continues
+            # and this session still contributes an evidence event.
+            if meditator is None:
+                # Shouldn't happen: extractive path doesn't raise
+                # RuntimeError. Re-raise so we notice.
+                raise
+            try:
+                meditate(store, session_id, meditator=None)
+                meditations += 1
+                fallbacks += 1
+            except ValueError:
+                pass
     # limit=50 lets dream propose enough cross-session bridges to matter on
     # LoCoMo's ~19-session conversations without exploding into every pair.
     dreams = len(dream(store, query="", limit=50))
-    return {"meditations": meditations, "dreams": dreams}
+    return {
+        "meditations": meditations,
+        "fallbacks": fallbacks,
+        "dreams": dreams,
+    }
 
 
 def _make_reflection_meditator(
@@ -513,7 +545,7 @@ def run(
         conversations = conversations[:limit_conversations]
 
     all_rows: list[dict[str, Any]] = []
-    reflection_totals = {"meditations": 0, "dreams": 0}
+    reflection_totals = {"meditations": 0, "fallbacks": 0, "dreams": 0}
     t0 = time.perf_counter()
     for conversation in conversations:
         rows, stats = run_conversation(

@@ -56,6 +56,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 from typing import Protocol
 
 from willow_substrate.events import Event
@@ -65,6 +66,8 @@ DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-5"
 DEFAULT_CLAUDE_CODE_MODEL = "sonnet"  # Claude Code CLI accepts short aliases
 DEFAULT_MAX_TOKENS = 400
 DEFAULT_CLAUDE_CODE_TIMEOUT_S = 120
+DEFAULT_CLAUDE_CODE_MAX_RETRIES = 3
+DEFAULT_CLAUDE_CODE_INITIAL_BACKOFF_S = 5.0
 DEFAULT_SYSTEM_PROMPT = (
     "You are the reflection layer of a memory substrate. Given a series "
     "of turns from one conversation session, draft a concise, honest "
@@ -143,6 +146,15 @@ class ClaudeCodeMeditator:
       Defaults to ``WILLOW_CLAUDE_MODEL`` env var, else ``"sonnet"``.
     - ``system_prompt``: framing sent via ``claude --system-prompt``.
     - ``timeout_s``: subprocess timeout in seconds (default 120).
+    - ``max_retries``: how many times to retry after a non-zero CLI exit
+      or timeout before raising. Default 3, i.e. up to 4 attempts total.
+      Retries use exponential backoff (see ``initial_backoff_s``). A live
+      run against the LoCoMo corpus sees one flaky ``claude`` exit per
+      ~250 to 500 calls (subscription state, transient network, etc.);
+      one retry covers most of those without needing the caller to
+      wrap ``draft()``.
+    - ``initial_backoff_s``: seconds to sleep before the first retry.
+      Doubles each subsequent attempt (5s, 10s, 20s at the default).
     - ``extra_args``: additional arguments forwarded to ``claude``, in
       case the operator wants to pin ``--append-system-prompt`` or
       similar. Never overrides the four flags this class sets itself
@@ -152,7 +164,8 @@ class ClaudeCodeMeditator:
     - Missing binary at construction time raises ``RuntimeError`` so no
       substrate meditation ever fails silently at first draft.
     - Non-zero exit or a timeout raises ``RuntimeError`` at ``draft()``
-      time with the CLI's stderr tail included.
+      time with the CLI's stderr tail included, ONLY after every retry
+      has been exhausted.
     - Empty stdout returns the literal string ``"(model returned no
       text)"`` so the meditation event still writes with clear provenance.
     """
@@ -164,6 +177,8 @@ class ClaudeCodeMeditator:
         model: str | None = None,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         timeout_s: int = DEFAULT_CLAUDE_CODE_TIMEOUT_S,
+        max_retries: int = DEFAULT_CLAUDE_CODE_MAX_RETRIES,
+        initial_backoff_s: float = DEFAULT_CLAUDE_CODE_INITIAL_BACKOFF_S,
         extra_args: list[str] | None = None,
     ):
         resolved = cli_path or shutil.which("claude")
@@ -178,6 +193,8 @@ class ClaudeCodeMeditator:
         )
         self.system_prompt = system_prompt
         self.timeout_s = max(1, int(timeout_s))
+        self.max_retries = max(0, int(max_retries))
+        self.initial_backoff_s = max(0.0, float(initial_backoff_s))
         self.extra_args = list(extra_args) if extra_args else []
 
     def draft(self, session_id: str, events: list[Event]) -> str:
@@ -186,6 +203,11 @@ class ClaudeCodeMeditator:
         Sends the transcript to ``claude -p`` on stdin so long sessions
         do not run into any argv length limit. Prints one turn's worth
         of assistant response to stdout, which is what we capture.
+
+        Retries transparently on non-zero CLI exit or timeout up to
+        ``max_retries`` times, sleeping ``initial_backoff_s`` before the
+        first retry and doubling the delay each attempt. The last
+        attempt's error is what escapes if every retry fails.
         """
         if not events:
             raise ValueError(
@@ -200,27 +222,36 @@ class ClaudeCodeMeditator:
             "--output-format", "text",
             *self.extra_args,
         ]
-        try:
-            proc = subprocess.run(
-                cmd,
-                input=prompt,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout_s,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(
-                f"claude CLI timed out after {self.timeout_s}s "
-                f"drafting session {session_id}"
-            ) from exc
-        if proc.returncode != 0:
-            tail = (proc.stderr or "").strip()[-400:]
-            raise RuntimeError(
-                f"claude CLI exited {proc.returncode} for session "
-                f"{session_id}: {tail}"
-            )
-        return proc.stdout.strip() or "(model returned no text)"
+        last_error: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    input=prompt,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.timeout_s,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                last_error = RuntimeError(
+                    f"claude CLI timed out after {self.timeout_s}s "
+                    f"drafting session {session_id} (attempt "
+                    f"{attempt + 1} of {self.max_retries + 1})"
+                )
+            else:
+                if proc.returncode == 0:
+                    return proc.stdout.strip() or "(model returned no text)"
+                tail = (proc.stderr or "").strip()[-400:]
+                last_error = RuntimeError(
+                    f"claude CLI exited {proc.returncode} for session "
+                    f"{session_id} (attempt {attempt + 1} of "
+                    f"{self.max_retries + 1}): {tail}"
+                )
+            if attempt < self.max_retries:
+                time.sleep(self.initial_backoff_s * (2 ** attempt))
+        assert last_error is not None  # unreachable; loop always sets or returns
+        raise last_error
 
 
 class AnthropicMeditator:
