@@ -1,0 +1,10 @@
+{
+  "name": "hybrid-no-dense-with-reflection-aware-readout",
+  "backend": "hybrid",
+  "backend_kwargs": {
+    "use_reflection_aware_readout": true
+  },
+  "context_tokens": [256, 512, 1024, 2048],
+  "include_final_context": true,
+  "notes": "Same as hybrid-no-dense-with-readout but uses LinearReranker.reflection_aware() instead of .default(). The reflection-aware preset carries a positive weight on the event_kind_bias feature (message=1.0, meditation=0.4, dream=0.2), so raw source turns receive a relative boost of +0.12 over meditations in the reranker score. Motivated by the 2026-08-22 LoCoMo ablation on the composed stack `readout + consolidation.tau=10y + CWB + reflections`, which regressed R@5 from 0.150 to 0.102 because extractive meditations packed high-frequency non-stopwords and dominated vista_score. Tests whether the event_kind_bias feature is enough to close that gap without any LLM-drafted corpus or full weight retraining."
+}

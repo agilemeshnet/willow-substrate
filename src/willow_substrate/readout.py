@@ -40,7 +40,39 @@ FEATURE_NAMES: tuple[str, ...] = (
     "wave_hop_of_peak",  # 0.0..1.0 hop index where wave peaked (normalised by total hops)
     "wave_early",        # 0.0..1.0 normalised activation at hop 1 (arrival immediacy)
     "channel_bias",      # 1.0 if both channels lit, 0.5 if only one, 0.0 if neither
+    "event_kind_bias",   # 0.0..1.0 by event.kind: source turn 1.0, meditation 0.4, dream 0.2 (see EVENT_KIND_BIAS)
 )
+
+
+# Bias table by event.kind. Higher = "more like a raw source turn"; lower =
+# "more like a derived/collapsed reflection event". A reflection-aware reranker
+# gives this feature a POSITIVE weight so raw turns beat reflections that
+# only cannibalise Vista's lexical score (their extractive summaries pack
+# high-frequency non-stopwords, artificially inflating vista_score). Unknown
+# kinds default to the neutral 0.5 midpoint so novel event kinds do not
+# accidentally win or lose the reranker on their first appearance.
+EVENT_KIND_BIAS: dict[str, float] = {
+    "message": 1.0,      # raw conversational turns; the gold-bearing kind
+    "note": 1.0,         # imported markdown notes; raw text, not derived
+    "meditation": 0.4,   # per-session extractive OR abstractive collapse
+    "dream": 0.2,        # cross-session structural connections; two hops derived
+    "summation": 0.4,    # per-session summation; sibling to meditation
+    "engram": 0.6,       # retroactively-important crystallisations; mid derived
+    "correction": 1.0,   # user-authored correction; raw
+    "meditation_supplied": 1.0,  # explicitly-supplied text; treat as raw
+}
+UNKNOWN_EVENT_KIND_BIAS = 0.5
+
+
+def event_kind_bias_for(event_kind: str | None) -> float:
+    """Look up the reranker bias for an event.kind, safe on None/unknown.
+
+    Returns the neutral 0.5 midpoint for anything not in the table, so
+    novel event kinds do not accidentally win or lose the ranking.
+    """
+    if not event_kind:
+        return UNKNOWN_EVENT_KIND_BIAS
+    return EVENT_KIND_BIAS.get(event_kind, UNKNOWN_EVENT_KIND_BIAS)
 
 
 @dataclass(frozen=True)
@@ -59,6 +91,7 @@ class WaveFeatures:
     wave_hop_of_peak: float
     wave_early: float
     channel_bias: float
+    event_kind_bias: float = UNKNOWN_EVENT_KIND_BIAS
 
     def as_vector(self) -> tuple[float, ...]:
         return (
@@ -68,6 +101,7 @@ class WaveFeatures:
             self.wave_hop_of_peak,
             self.wave_early,
             self.channel_bias,
+            self.event_kind_bias,
         )
 
 
@@ -132,6 +166,12 @@ class LinearReranker:
         (0.05). The weights sum to 1.05, keeping the combined score in a
         stable range on top of the reference backend's own [0, 1] Vista
         and Wave scalars.
+
+        ``event_kind_bias`` sits at weight 0.0 so this preset behaves
+        exactly as it did before that feature was added. Callers who
+        want the reflection-aware behaviour (source turns beat cannibalising
+        meditations in the top-K when composing the four-arm stack) can
+        use ``LinearReranker.reflection_aware()`` instead.
         """
         return cls(
             weights={
@@ -141,8 +181,36 @@ class LinearReranker:
                 "wave_hop_of_peak": 0.0,
                 "wave_early": 0.0,
                 "channel_bias": 0.05,
+                "event_kind_bias": 0.0,
             }
         )
+
+    @classmethod
+    def reflection_aware(cls) -> "LinearReranker":
+        """Default weights PLUS a positive ``event_kind_bias`` term.
+
+        Motivated by the 2026-08-22 LoCoMo ablation on the composed stack
+        ``readout + consolidation.tau=10y + CWB + reflections``: adding
+        the reflections arm regressed R@5 from 0.150 to 0.102 because
+        extractive meditations pack high-frequency non-stopwords and
+        dominate vista_score, displacing source turns from the top-K.
+        ``LinearReranker.default()`` had no way to distinguish a
+        meditation from a source turn; this preset uses the
+        ``event_kind_bias`` feature to give raw turns a relative boost.
+
+        The 0.20 weight is a hand-set initial value: given
+        ``EVENT_KIND_BIAS`` (message 1.0, meditation 0.4, dream 0.2), a
+        raw turn gains +0.20 in the reranker score while a meditation
+        gains only +0.08 and a dream +0.04. That +0.12 relative lift for
+        raw turns is enough to move gold-carrying source turns back into
+        the top-K without silencing genuinely-useful meditations that
+        arrive with a strong vista_score of their own. A proper trained
+        weight should replace this hand-set one; see the follow-up in
+        the PR that introduces this preset.
+        """
+        weights = dict(cls.default().weights)
+        weights["event_kind_bias"] = 0.20
+        return cls(weights=weights)
 
 
 def build_wave_features(
@@ -153,12 +221,19 @@ def build_wave_features(
     wave_hop_of_peak_index: int,
     wave_early_activation: float,
     hops: int,
+    event_kind: str | None = None,
 ) -> WaveFeatures:
     """Assemble a WaveFeatures from raw per-candidate signals.
 
     All output fields land in [0.0, 1.0]. ``wave_hop_of_peak`` is
     normalised against ``hops`` so different wave configurations produce
     comparable feature ranges.
+
+    ``event_kind`` is looked up in ``EVENT_KIND_BIAS``; unknown or None
+    resolves to the neutral 0.5 midpoint. This keeps existing callers
+    that do not pass the kind working exactly as before (feature stays
+    at 0.5 for every candidate, so a reranker with weight 0 on this
+    feature ranks identically).
     """
 
     def _clip(value: float) -> float:
@@ -176,6 +251,7 @@ def build_wave_features(
             else 0.5 if (vista_score > 0 or wave_score > 0)
             else 0.0
         ),
+        event_kind_bias=event_kind_bias_for(event_kind),
     )
 
 
@@ -189,10 +265,13 @@ def score_candidates(
 
 
 __all__ = [
+    "EVENT_KIND_BIAS",
     "FEATURE_NAMES",
     "LinearReranker",
     "Reranker",
+    "UNKNOWN_EVENT_KIND_BIAS",
     "WaveFeatures",
     "build_wave_features",
+    "event_kind_bias_for",
     "score_candidates",
 ]

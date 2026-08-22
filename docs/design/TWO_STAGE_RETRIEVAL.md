@@ -88,7 +88,7 @@ you fit; the underlying substrate never changes.
 
 ### `WaveFeatures` (per-candidate)
 
-Six normalised features exposed to the reranker per surfaced event:
+Seven normalised features exposed to the reranker per surfaced event:
 
 ```
 vista_score        [0..1] direct semantic proximity from Vista matching
@@ -97,10 +97,18 @@ wave_peak          [0..1] peak wave activation across hops, per-hop normalised
 wave_hop_of_peak   [0..1] hop index where wave peaked, normalised by total hops
 wave_early         [0..1] arrival immediacy: activation at hop 1
 channel_bias       {0, 0.5, 1.0} indicator of both/one/no channel lit
+event_kind_bias    [0..1] by event.kind (source turn 1.0, meditation 0.4, dream 0.2)
 ```
 
-All six land in the closed unit interval so that a linear combination is
-stable across corpus sizes and backends.
+All seven land in the closed unit interval so that a linear combination is
+stable across corpus sizes and backends. The `event_kind_bias` feature was
+added 2026-08-22 (see `docs/BENCHMARK_LOCOMO.md` composed-stack section) to
+let a reranker distinguish raw source turns from derived reflection events
+without a channel-of-origin metadata dance. The `EVENT_KIND_BIAS` table in
+`willow_substrate.readout` is public; callers fitting their own reranker on
+a corpus with reflection events included have a first-class feature to fit
+weights on. `LinearReranker.default()` places weight 0.0 on this feature so
+existing call sites see no behavioural shift.
 
 ### `LinearReranker` (zero-dep readout)
 
@@ -117,6 +125,16 @@ result = VistaBackend(store).query(
 for evidence in result.evidence:
     # `wave_features` is populated only when a reranker is passed
     print(evidence.score, evidence.wave_features)
+```
+
+For stacks where retrieval mixes source turns with meditations and
+dreams (see `docs/BENCHMARK_LOCOMO.md` composed-stack section), the
+`reflection_aware()` preset adds a positive weight on `event_kind_bias`
+so raw source turns beat cannibalising reflection events at the same
+Vista/Wave score:
+
+```python
+reranker = LinearReranker.reflection_aware()  # default + event_kind_bias:0.20
 ```
 
 Custom weights via `LinearReranker.from_dict({feature_name: coef, ...})`.
