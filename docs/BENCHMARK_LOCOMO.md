@@ -429,6 +429,90 @@ For real chat-agent deployments where recency does matter, dial
 `--consolidation-tau-days` down to somewhere in the 7-90 day range and
 know that you are trading old-memory recall for recency bias.
 
+## Composed-stack results (2026-08-22): three arms win, and why `--expand-derived-from` was overstating the four-arm story
+
+The 2026-08-11 and 2026-08-12 sections above each measured one arm in
+isolation. What happens when readout, consolidation, CWB and reflections
+compose? The 2026-08-22 ablation gave a decisive answer that reshapes
+the recommended default above.
+
+### The measurement
+
+Same code, same seed, same `--dataset-dir`, three variants, all with
+`--top-k 20`. Same `LinearReranker.default()` for the first two rows;
+the third uses the newly-added `LinearReranker.reflection_aware()`
+preset which places weight 0.20 on the `event_kind_bias` feature
+(source turns get bias 1.0, meditations 0.4, dreams 0.2), boosting raw
+source turns above reflection events in the top-K.
+
+| Stack | RAW R@5 | RAW R@10 | EXPANDED R@5 | EXPANDED R@10 |
+|---|---|---|---|---|
+| **3-arm** (readout + consolidation.tau=10y + CWB, no reflections) | **0.150** | **0.226** | 0.150 | 0.226 |
+| 4-arm with `LinearReranker.default()` | 0.051 | 0.077 | 0.102 | 0.147 |
+| 4-arm with `LinearReranker.reflection_aware()` | **0.111** | **0.166** | 0.096 | 0.133 |
+
+"RAW" is the score without `--expand-derived-from`: strict "did top-K
+contain the gold event id?" "EXPANDED" credits a retrieved meditation
+or dream as covering its source turns via `derived_from`.
+
+### Two findings, not one
+
+**1. `--expand-derived-from` was inflating the extractive-with-reflections
+story.** The 4-arm regression under `.default()` looks like a 0.102 R@5
+number, but only 0.051 of that comes from literal gold in top-K; the
+other 0.051 is meditations getting credit for their whole-session
+source-turn neighbourhoods. On the honest metric, adding reflections
+to the readout stack cuts raw recall by roughly a factor of three.
+
+**2. The `event_kind_bias` feature closes most of the raw-recall gap.**
+Under the reflection-aware preset the 4-arm stack recovers to raw
+R@5 = 0.111, more than doubling the `.default()` figure. The mechanism
+is exactly what the feature says on the tin: source turns receive a
++0.12 relative boost in the reranker score at the same Vista/Wave
+score, so gold-carrying turns land in top-K instead of being displaced
+by high-vocabulary extractive summaries. The 0.111 lift comes with a
+0.096 expanded number (cheap expansion credit vanishes), but that
+trade favours literal recall over collapsed-summary credit, which is
+the metric a downstream RAG loop would actually see.
+
+**Neither preset makes the four-arm stack beat the three-arm stack.**
+On BOTH metrics, `readout + consolidation.tau=10y + CWB` (no
+reflections) still wins. Reflections in this composition do more harm
+than good, however the reranker is weighted.
+
+### Recommended composition on LoCoMo (updated)
+
+**`hybrid-no-dense-with-readout + --with-consolidation
+--consolidation-tau-days 3650 --use-cwb` (three arms, reflections OFF)
+lands 0.150 R@5 / 0.226 R@10.** This supersedes the "add
+`--with-reflections` for +10.7%" recommendation from the 2026-08-11
+section above. That number stands as measured on the base hybrid
+without the readout stack; it does NOT compose additively into the
+recommended four-arm bundle.
+
+For workloads where the retrieval consumer is a downstream LLM that
+benefits from summary-level context, `--with-reflections` on top of
+the recommended three-arm stack raises expanded R@5 modestly (0.102
+with default reranker; 0.096 with reflection-aware). Whether that
+matters depends on how the retrieved evidence is used.
+
+### About the `event_kind_bias` feature
+
+`LinearReranker.reflection_aware()` is now shipped alongside
+`.default()`. It is opt-in via the `use_reflection_aware_readout=True`
+kwarg on `HybridRecallBackend` (or `backend_kwargs` in a config JSON;
+see `benchmarks/locomo/configs/hybrid_no_dense_with_reflection_aware_readout.json`).
+The `event_kind_bias` feature and `EVENT_KIND_BIAS` table are also
+usable directly for anyone fitting their own reranker on a corpus with
+reflection events included.
+
+The 0.20 weight is a hand-set initial value derived from the LoCoMo
+ablation; a proper trained weight fit on a held-out slice is left as
+follow-up. The feature is present, tested, backward-compatible
+(`.default()` places weight 0.0 on it, so no existing caller sees a
+score shift), and shipped so any operator running reflections in a
+composed stack has the tool available.
+
 ## After LoCoMo
 
 Per the reviewer:

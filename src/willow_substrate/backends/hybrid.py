@@ -190,14 +190,29 @@ class HybridRecallBackend:
         bm25: _BM25Recall | None = None,
         reranker=None,
         use_readout: bool = False,
+        use_reflection_aware_readout: bool = False,
     ):
+        """Hybrid RRF-fused sparse + BM25 (+ optional dense) backend.
+
+        Reranker selection precedence:
+        - explicit ``reranker=`` wins.
+        - else ``use_reflection_aware_readout=True`` -> ``LinearReranker.reflection_aware()``
+          (default weights PLUS a positive ``event_kind_bias`` so raw
+          source turns beat cannibalising meditations in the top-K).
+        - else ``use_readout=True`` -> ``LinearReranker.default()``.
+        - else no reranker.
+        """
         if k_rrf < 1:
             raise ValueError("k_rrf must be positive")
         self.store = store
         self.k_rrf = k_rrf
-        if reranker is None and use_readout:
-            from willow_substrate.readout import LinearReranker
-            reranker = LinearReranker.default()
+        if reranker is None:
+            if use_reflection_aware_readout:
+                from willow_substrate.readout import LinearReranker
+                reranker = LinearReranker.reflection_aware()
+            elif use_readout:
+                from willow_substrate.readout import LinearReranker
+                reranker = LinearReranker.default()
         self.reranker = reranker
         sparse_kwargs = {}
         if max_events is not None:

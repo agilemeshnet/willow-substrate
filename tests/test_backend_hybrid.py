@@ -181,6 +181,46 @@ class HybridReadoutWiringTests(unittest.TestCase):
         )
         self.assertIs(backend.reranker, custom)
 
+    def test_use_reflection_aware_readout_picks_the_reflection_aware_preset(self):
+        """use_reflection_aware_readout=True is the ergonomic switch to
+        the LinearReranker.reflection_aware() preset. Its event_kind_bias
+        weight must be positive (that's what distinguishes it from
+        .default()), so raw source turns receive a relative boost over
+        cannibalising meditations in the top-K of the composed stack."""
+        backend = HybridRecallBackend(
+            self.store, use_reflection_aware_readout=True,
+        )
+        self.assertIsNotNone(backend.reranker)
+        self.assertGreater(
+            backend.reranker.weights.get("event_kind_bias", 0.0), 0.0,
+        )
+
+    def test_reflection_aware_wins_over_plain_readout_when_both_set(self):
+        """When both flags are True the reflection-aware preset is
+        chosen (more specific opt-in beats the plain one). This keeps
+        the two switches composable without one silently overriding the
+        other in the wrong direction."""
+        backend = HybridRecallBackend(
+            self.store,
+            use_readout=True,
+            use_reflection_aware_readout=True,
+        )
+        self.assertGreater(
+            backend.reranker.weights.get("event_kind_bias", 0.0), 0.0,
+        )
+
+    def test_explicit_reranker_still_wins_over_reflection_aware_flag(self):
+        """Explicit reranker= remains the authoritative override, exactly
+        as with the plain use_readout flag."""
+        from willow_substrate.readout import LinearReranker
+        custom = LinearReranker.from_dict({"vista_score": 1.0}, bias=0.0)
+        backend = HybridRecallBackend(
+            self.store,
+            reranker=custom,
+            use_reflection_aware_readout=True,
+        )
+        self.assertIs(backend.reranker, custom)
+
     def test_query_with_readout_returns_evidence(self):
         """End-to-end: a hybrid query with the readout enabled must
         return the same VistaResult shape as the baseline; the readout

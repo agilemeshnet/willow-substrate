@@ -17,10 +17,13 @@ import unittest
 from pathlib import Path
 
 from willow_substrate.readout import (
+    EVENT_KIND_BIAS,
     FEATURE_NAMES,
     LinearReranker,
+    UNKNOWN_EVENT_KIND_BIAS,
     WaveFeatures,
     build_wave_features,
+    event_kind_bias_for,
     score_candidates,
 )
 from willow_substrate.store import EventStore
@@ -36,10 +39,24 @@ class WaveFeaturesTests(unittest.TestCase):
             wave_hop_of_peak=0.40,
             wave_early=0.50,
             channel_bias=1.00,
+            event_kind_bias=0.7,
         )
         vector = features.as_vector()
         self.assertEqual(len(vector), len(FEATURE_NAMES))
-        self.assertEqual(vector, (0.10, 0.20, 0.30, 0.40, 0.50, 1.00))
+        self.assertEqual(
+            vector, (0.10, 0.20, 0.30, 0.40, 0.50, 1.00, 0.70),
+        )
+
+    def test_event_kind_bias_defaults_to_neutral_when_omitted(self):
+        """A caller who does not know the event kind gets the neutral
+        0.5 midpoint, so novel event kinds cannot accidentally win or
+        lose the ranking on their first appearance."""
+        features = WaveFeatures(
+            vista_score=0.1, wave_score=0.1, wave_peak=0.1,
+            wave_hop_of_peak=0.1, wave_early=0.1, channel_bias=0.5,
+        )
+        self.assertEqual(features.event_kind_bias, UNKNOWN_EVENT_KIND_BIAS)
+        self.assertEqual(features.event_kind_bias, 0.5)
 
     def test_build_wave_features_clips_and_normalises(self):
         features = build_wave_features(
@@ -55,6 +72,53 @@ class WaveFeaturesTests(unittest.TestCase):
         self.assertEqual(features.wave_peak, 0.9)
         self.assertEqual(features.wave_hop_of_peak, 0.5)
         self.assertEqual(features.wave_early, 0.5)
+
+    def test_build_wave_features_reads_event_kind(self):
+        """When the caller passes event_kind, the bias flows through
+        the EVENT_KIND_BIAS table into the WaveFeatures."""
+        for kind, expected in (
+            ("message", 1.0),
+            ("meditation", 0.4),
+            ("dream", 0.2),
+            ("summation", 0.4),
+            ("engram", 0.6),
+            (None, 0.5),
+            ("some-brand-new-kind", 0.5),  # unknown -> neutral midpoint
+        ):
+            features = build_wave_features(
+                vista_score=0.1, wave_score=0.1, wave_peak=0.1,
+                wave_hop_of_peak_index=0, wave_early_activation=0.0,
+                hops=2, event_kind=kind,
+            )
+            self.assertEqual(
+                features.event_kind_bias, expected,
+                f"event_kind={kind!r} expected bias {expected}",
+            )
+
+    def test_event_kind_bias_for_helper_is_safe_on_none(self):
+        """The helper is defensive: falsy input -> neutral midpoint."""
+        self.assertEqual(event_kind_bias_for(None), UNKNOWN_EVENT_KIND_BIAS)
+        self.assertEqual(event_kind_bias_for(""), UNKNOWN_EVENT_KIND_BIAS)
+        self.assertEqual(event_kind_bias_for("message"), 1.0)
+        # Fully unknown kind -> neutral, not table default of anything else.
+        self.assertEqual(
+            event_kind_bias_for("brand-new"), UNKNOWN_EVENT_KIND_BIAS,
+        )
+
+    def test_event_kind_bias_table_orders_raw_above_derived(self):
+        """The load-bearing invariant: raw source turns must have a
+        higher bias than the derived reflection kinds, so a
+        reflection-aware reranker with positive weight on this feature
+        boosts raw turns above meditations/dreams in the top-K."""
+        self.assertGreater(
+            EVENT_KIND_BIAS["message"], EVENT_KIND_BIAS["meditation"],
+        )
+        self.assertGreater(
+            EVENT_KIND_BIAS["message"], EVENT_KIND_BIAS["dream"],
+        )
+        self.assertGreater(
+            EVENT_KIND_BIAS["meditation"], EVENT_KIND_BIAS["dream"],
+        )
 
     def test_channel_bias_reflects_lit_channels(self):
         both = build_wave_features(
@@ -130,6 +194,62 @@ class LinearRerankerTests(unittest.TestCase):
     def test_from_dict_rejects_unknown_features(self):
         with self.assertRaises(ValueError):
             LinearReranker.from_dict({"unknown_feature": 1.0})
+
+    def test_default_leaves_event_kind_bias_at_zero_for_backward_compat(self):
+        """Old behaviour must survive the new feature. A reranker built
+        from .default() places weight 0.0 on event_kind_bias, so scores
+        for a candidate that previously had no event_kind attached (now
+        UNKNOWN_EVENT_KIND_BIAS = 0.5) are unchanged."""
+        default = LinearReranker.default()
+        self.assertEqual(default.weights.get("event_kind_bias", 0.0), 0.0)
+        # Scores for the same 6-feature FEATURES vector (with the neutral
+        # event_kind_bias) must not shift, no matter what its bias is.
+        with_neutral = WaveFeatures(
+            vista_score=0.5, wave_score=0.4, wave_peak=0.6,
+            wave_hop_of_peak=0.25, wave_early=0.2, channel_bias=1.0,
+            event_kind_bias=0.5,
+        )
+        with_raw = WaveFeatures(
+            vista_score=0.5, wave_score=0.4, wave_peak=0.6,
+            wave_hop_of_peak=0.25, wave_early=0.2, channel_bias=1.0,
+            event_kind_bias=1.0,
+        )
+        # Same score under the default preset: event_kind_bias silent.
+        self.assertEqual(default.score(with_neutral), default.score(with_raw))
+
+    def test_reflection_aware_preset_boosts_raw_turns_over_meditations(self):
+        """A candidate with event_kind_bias=1.0 (raw source turn) must
+        score STRICTLY higher than an otherwise-identical candidate with
+        event_kind_bias=0.4 (meditation) under the reflection-aware preset.
+        The gap is what makes gold source turns rank above cannibalising
+        meditations in the top-K of the composed stack."""
+        preset = LinearReranker.reflection_aware()
+        self.assertGreater(preset.weights["event_kind_bias"], 0.0)
+        # Otherwise-identical candidates; only event_kind_bias differs.
+        common = dict(
+            vista_score=0.6, wave_score=0.5, wave_peak=0.5,
+            wave_hop_of_peak=0.25, wave_early=0.1, channel_bias=1.0,
+        )
+        raw = WaveFeatures(**common, event_kind_bias=1.0)
+        meditation = WaveFeatures(**common, event_kind_bias=0.4)
+        dream = WaveFeatures(**common, event_kind_bias=0.2)
+        self.assertGreater(preset.score(raw), preset.score(meditation))
+        self.assertGreater(preset.score(meditation), preset.score(dream))
+
+    def test_reflection_aware_preset_inherits_default_non_bias_weights(self):
+        """The preset must be default + one extra weight; the rest of
+        the coefficients stay identical so the vista/wave contribution
+        is not incidentally reshaped."""
+        default = LinearReranker.default()
+        preset = LinearReranker.reflection_aware()
+        for name in FEATURE_NAMES:
+            if name == "event_kind_bias":
+                continue
+            self.assertEqual(
+                default.weights.get(name, 0.0),
+                preset.weights.get(name, 0.0),
+                f"weight for {name} must match default",
+            )
 
     def test_score_candidates_preserves_order(self):
         reranker = LinearReranker.default()

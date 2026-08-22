@@ -712,6 +712,7 @@ class VistaBackend:
                     wave_hop_of_peak_index=hop_of_peak,
                     wave_early_activation=early,
                     hops=wave_hop_count,
+                    event_kind=projection.events[event_id].kind,
                 )
                 score = float(reranker.score(wave_features))
             else:
