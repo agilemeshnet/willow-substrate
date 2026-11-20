@@ -47,6 +47,11 @@ class WaveFeaturesTests(unittest.TestCase):
             vector, (0.10, 0.20, 0.30, 0.40, 0.50, 1.00, 0.70, 0.5),
         )
 
+    def test_engram_kind_bias_is_one_at_parity_with_raw(self):
+        from willow_substrate.readout import EVENT_KIND_BIAS
+        self.assertEqual(EVENT_KIND_BIAS["engram"], 1.0)
+        self.assertEqual(EVENT_KIND_BIAS["engram"], EVENT_KIND_BIAS["message"])
+
     def test_event_kind_bias_defaults_to_neutral_when_omitted(self):
         """A caller who does not know the event kind gets the neutral
         0.5 midpoint, so novel event kinds cannot accidentally win or
@@ -81,7 +86,7 @@ class WaveFeaturesTests(unittest.TestCase):
             ("meditation", 0.4),
             ("dream", 0.2),
             ("summation", 0.4),
-            ("engram", 0.6),
+            ("engram", 1.0),
             (None, 0.5),
             ("some-brand-new-kind", 0.5),  # unknown -> neutral midpoint
         ):

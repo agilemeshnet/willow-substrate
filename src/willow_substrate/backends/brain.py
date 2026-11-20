@@ -54,6 +54,7 @@ class GraphClientLike(Protocol):
 # BrainEventStore reads the SAME shape the shadow probe harness reads.
 # Reorder, filter, or extend by passing a custom ``queries`` dict.
 _ORDER = "coalesce(d.ts, toString(d.timestamp), '')"
+_ENGRAM_ORDER = "coalesce(e.ts, toString(e.created), toString(e.timestamp), '')"
 DEFAULT_BRAIN_QUERIES: dict[str, str] = {
     "note": f"""MATCH (d:DiaryEntry)
                WHERE d.ts IS NOT NULL OR d.timestamp IS NOT NULL
@@ -71,6 +72,27 @@ DEFAULT_BRAIN_QUERIES: dict[str, str] = {
                            coalesce(d.meditation, '') AS body,
                            {_ORDER} AS ts
                     ORDER BY {_ORDER}""",
+    # Composed engrams: Peter-vetted conclusions over multiple threads.
+    # Filter strictly on agent 'Willow-Engram'; the Brain holds ~6K other
+    # transient-attention :Engram nodes that must stay out.
+    # Latest-version-per-name: exclude engrams that have a SUPERSEDES
+    # relationship pointing INTO them (i.e. a newer version exists).
+    # Body concatenates motion_towards + constituents so the conclusion
+    # arrives with its thread list; threads themselves live in note / summation.
+    "engram": f"""MATCH (e:Engram {{agent: 'Willow-Engram'}})
+                 WHERE ({_ENGRAM_ORDER}) <> ''
+                   AND NOT EXISTS {{ (newer:Engram)-[:SUPERSEDES]->(e) }}
+                 RETURN elementId(e) AS eid,
+                        'Willow-Engram' AS actor,
+                        coalesce(e.name, '') AS head,
+                        CASE
+                          WHEN e.constituents IS NULL THEN coalesce(e.motion_towards, '')
+                          ELSE coalesce(e.motion_towards, '')
+                               + '\\n\\nConstituents: '
+                               + toString(e.constituents)
+                        END AS body,
+                        {_ENGRAM_ORDER} AS ts
+                 ORDER BY {_ENGRAM_ORDER}""",
 }
 
 

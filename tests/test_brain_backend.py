@@ -19,11 +19,17 @@ from willow_substrate.backends.brain import (
 
 
 class FakeGraphClient:
-    """Return pre-canned rows for the two DEFAULT_BRAIN_QUERIES."""
+    """Return pre-canned rows for the three DEFAULT_BRAIN_QUERIES."""
 
-    def __init__(self, diary: list[dict] | None = None, dawn: list[dict] | None = None):
+    def __init__(
+        self,
+        diary: list[dict] | None = None,
+        dawn: list[dict] | None = None,
+        engram: list[dict] | None = None,
+    ):
         self.diary = diary or []
         self.dawn = dawn or []
+        self.engram = engram or []
         self.calls: list[str] = []
 
     def run(self, query: str, parameters: dict | None = None):
@@ -32,6 +38,8 @@ class FakeGraphClient:
             return self.diary
         if "MATCH (d:DawnSummation)" in query:
             return self.dawn
+        if "MATCH (e:Engram" in query:
+            return self.engram
         return []
 
 
@@ -41,6 +49,12 @@ def _diary_row(eid: str, actor: str, head: str, body: str, ts: str) -> dict:
 
 def _dawn_row(eid: str, actor: str, head: str, body: str, ts: str) -> dict:
     return {"eid": eid, "actor": actor, "head": head, "body": body, "ts": ts}
+
+
+def _engram_row(eid: str, name: str, body: str, ts: str) -> dict:
+    """Shape from the composed-engram query: head=name, body contains
+    motion_towards and (optionally) constituents."""
+    return {"eid": eid, "actor": "Willow-Engram", "head": name, "body": body, "ts": ts}
 
 
 # ---- Construction + lazy load ---------------------------------------------
@@ -57,7 +71,7 @@ def test_count_triggers_populate():
     client = FakeGraphClient(diary=[_diary_row("d1", "peter", "note", "body", "2026-11-20T10:00:00Z")])
     store = BrainEventStore(client)
     assert store.count() == 1
-    assert len(client.calls) == 2  # one for diary, one for dawn
+    assert len(client.calls) == 3  # diary, dawn, engram
 
 
 def test_rebuild_forces_requery():
@@ -66,7 +80,7 @@ def test_rebuild_forces_requery():
     store.count()
     store.rebuild()
     store.count()
-    assert len(client.calls) == 4  # populated twice
+    assert len(client.calls) == 6  # three queries x two populate passes
 
 
 # ---- Node -> Event mapping ------------------------------------------------
@@ -214,6 +228,37 @@ def test_search_empty_query_returns_empty():
     assert store.search("") == []
 
 
+def test_engram_row_maps_to_engram_event():
+    """Composed engrams land as Event(kind="engram") with the composed body."""
+    client = FakeGraphClient(
+        engram=[_engram_row(
+            "ge1",
+            "legitimacy-glass-palace",
+            "vindication through pointing, not proving\n\nConstituents: [peter-verbatim-glass-elevator]",
+            "2026-05-19T15:00:00Z",
+        )],
+    )
+    store = BrainEventStore(client)
+    events = store.events(limit=10)
+    assert len(events) == 1
+    event = events[0]
+    assert event.id == "brain-engram-ge1"
+    assert event.kind == "engram"
+    assert event.actor == "Willow-Engram"
+    assert "legitimacy-glass-palace" in event.content
+    assert "vindication through pointing" in event.content
+    assert "Constituents:" in event.content
+
+
+def test_engram_cypher_filters_by_agent_and_latest_version():
+    """The baked engram query must filter strictly on Willow-Engram agent
+    and exclude superseded versions (Brain has ~6K transient-attention
+    :Engram nodes that must stay out)."""
+    query = DEFAULT_BRAIN_QUERIES["engram"]
+    assert "agent: 'Willow-Engram'" in query
+    assert "SUPERSEDES" in query
+
+
 def test_search_breaks_ties_newest_first():
     """Equal match counts tie-break on timestamp, newest first.
 
@@ -285,12 +330,19 @@ def test_default_queries_use_firewall_safe_cypher():
     """The baked queries MUST be read-only.
 
     Catches the destructive-keyword classes the review checklist bans.
+    Uses word-boundary matching so property names like ``CREATED`` do
+    not trigger the ``CREATE`` keyword check.
     """
-    forbidden = ("CREATE", "MERGE", "SET ", "DELETE", "DETACH", "DROP", "REMOVE")
-    for query in DEFAULT_BRAIN_QUERIES.values():
-        upper = query.upper()
+    import re
+
+    forbidden = ("CREATE", "MERGE", "SET", "DELETE", "DETACH", "DROP", "REMOVE")
+    for name, query in DEFAULT_BRAIN_QUERIES.items():
         for keyword in forbidden:
-            assert keyword not in upper, f"query contains {keyword!r}: {query}"
+            pattern = re.compile(rf"\b{keyword}\b", re.IGNORECASE)
+            matches = pattern.findall(query)
+            assert not matches, (
+                f"query {name!r} contains forbidden keyword {keyword!r}: {matches}"
+            )
 
 
 # ---- Opt-in live test ------------------------------------------------------
