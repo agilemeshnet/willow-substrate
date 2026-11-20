@@ -39,7 +39,7 @@ class FakeGraphClient:
         if "MATCH (d:DawnSummation)" in query:
             return self.dawn
         if "MATCH (e:Engram" in query:
-            return self.engram
+            return self.engram  # composed_engram query
         return []
 
 
@@ -228,8 +228,13 @@ def test_search_empty_query_returns_empty():
     assert store.search("") == []
 
 
-def test_engram_row_maps_to_engram_event():
-    """Composed engrams land as Event(kind="engram") with the composed body."""
+def test_composed_engram_row_maps_to_composed_engram_event():
+    """Composed engrams land as Event(kind="composed_engram") with the composed body.
+
+    The kind is composed_engram (not engram) so EVENT_KIND_BIAS=1.0
+    applies only to Peter-vetted compositions; auto-extracted peer-turn
+    engrams keep the measurement-derived 0.6.
+    """
     client = FakeGraphClient(
         engram=[_engram_row(
             "ge1",
@@ -242,19 +247,19 @@ def test_engram_row_maps_to_engram_event():
     events = store.events(limit=10)
     assert len(events) == 1
     event = events[0]
-    assert event.id == "brain-engram-ge1"
-    assert event.kind == "engram"
+    assert event.id == "brain-composed_engram-ge1"
+    assert event.kind == "composed_engram"
     assert event.actor == "Willow-Engram"
     assert "legitimacy-glass-palace" in event.content
     assert "vindication through pointing" in event.content
     assert "Constituents:" in event.content
 
 
-def test_engram_cypher_filters_by_agent_and_latest_version():
-    """The baked engram query must filter strictly on Willow-Engram agent
-    and exclude superseded versions (Brain has ~6K transient-attention
-    :Engram nodes that must stay out)."""
-    query = DEFAULT_BRAIN_QUERIES["engram"]
+def test_composed_engram_cypher_filters_by_agent_and_latest_version():
+    """The baked composed_engram query must filter strictly on
+    Willow-Engram agent and exclude superseded versions (Brain has
+    ~6K transient-attention :Engram nodes that must stay out)."""
+    query = DEFAULT_BRAIN_QUERIES["composed_engram"]
     assert "agent: 'Willow-Engram'" in query
     assert "SUPERSEDES" in query
 

@@ -100,15 +100,16 @@ EVENT_KIND_BIAS: dict[str, float] = {
     "meditation": 0.4,   # per-session extractive OR abstractive collapse
     "dream": 0.2,        # cross-session structural connections; two hops derived
     "summation": 0.4,    # per-session summation; sibling to meditation
-    # Peter-vetted conclusions over multiple threads. Distinct from
-    # auto-extracted meditations: an engram is handcrafted or saved
-    # explicitly, representing "the conclusion that pruned the two
-    # threads". For boot bundles, these should arrive BEFORE the
-    # constituent raw turns. 2026-11-20: raised from 0.6 -> 1.0 at
-    # Willow's request so engrams sit at parity with raw turns; given
-    # their typical high motion_towards semantic density, they tend to
-    # win close ties on vista_score.
-    "engram": 1.0,
+    "engram": 0.6,       # auto-extracted peer-turn engrams; mid-derived.
+                         # engrams.py writes this kind; stays at the
+                         # measurement-derived weight so LoCoMo baselines
+                         # do not shift silently.
+    # Peter-vetted composed engrams. Distinct from the auto-extracted
+    # "engram" above: a composed_engram is handcrafted (currently
+    # :Engram {agent: 'Willow-Engram'} in the Brain), representing "the
+    # conclusion that pruned the two threads". For boot bundles these
+    # should arrive BEFORE the constituent raw turns.
+    "composed_engram": 1.0,
     "correction": 1.0,   # user-authored correction; raw
     "meditation_supplied": 1.0,  # explicitly-supplied text; treat as raw
 }

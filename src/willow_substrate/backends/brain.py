@@ -79,7 +79,10 @@ DEFAULT_BRAIN_QUERIES: dict[str, str] = {
     # relationship pointing INTO them (i.e. a newer version exists).
     # Body concatenates motion_towards + constituents so the conclusion
     # arrives with its thread list; threads themselves live in note / summation.
-    "engram": f"""MATCH (e:Engram {{agent: 'Willow-Engram'}})
+    # Mapped to kind="composed_engram" (not "engram"), so the EVENT_KIND_BIAS
+    # 1.0 lift applies only here. The "engram" kind stays at 0.6 for the
+    # auto-extracted peer-turn engrams engrams.py writes.
+    "composed_engram": f"""MATCH (e:Engram {{agent: 'Willow-Engram'}})
                  WHERE ({_ENGRAM_ORDER}) <> ''
                    AND NOT EXISTS {{ (newer:Engram)-[:SUPERSEDES]->(e) }}
                  RETURN elementId(e) AS eid,

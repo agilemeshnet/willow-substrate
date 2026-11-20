@@ -29,7 +29,13 @@ class Event:
 
     @property
     def is_reflection(self) -> bool:
-        return self.kind in {"meditation", "summation", "dream", "engram"}
+        return self.kind in {
+            "meditation",
+            "summation",
+            "dream",
+            "engram",
+            "composed_engram",
+        }
 
 
 @dataclass(frozen=True)
