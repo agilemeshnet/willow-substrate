@@ -30,6 +30,7 @@ changing the default behaviour.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Iterable, Mapping, Protocol, Sequence
 
 
@@ -41,7 +42,49 @@ FEATURE_NAMES: tuple[str, ...] = (
     "wave_early",        # 0.0..1.0 normalised activation at hop 1 (arrival immediacy)
     "channel_bias",      # 1.0 if both channels lit, 0.5 if only one, 0.0 if neither
     "event_kind_bias",   # 0.0..1.0 by event.kind: source turn 1.0, meditation 0.4, dream 0.2 (see EVENT_KIND_BIAS)
+    "recency_bias",      # 0.0..1.0 exponential time decay on event.timestamp (half_life_days=30 by default)
 )
+
+
+DEFAULT_RECENCY_HALF_LIFE_DAYS: float = 30.0
+UNKNOWN_RECENCY_BIAS: float = 0.5
+
+
+def recency_bias_for(
+    event_timestamp: str | None,
+    *,
+    now: datetime | None = None,
+    half_life_days: float = DEFAULT_RECENCY_HALF_LIFE_DAYS,
+) -> float:
+    """Exponential time-decay bias for an event timestamp.
+
+    Returns a value in [0.0, 1.0]: 1.0 for a fresh event, 0.5 at one
+    half-life, approaching 0.0 for very old events. Unparseable or
+    missing timestamps fall back to ``UNKNOWN_RECENCY_BIAS`` (0.5
+    neutral), so novel event shapes do not accidentally win or lose.
+
+    Future-dated timestamps (clock skew, cross-tz drift) treat as very
+    recent (1.0) rather than >1 to keep the feature in the stable
+    [0.0, 1.0] range all other features obey.
+    """
+    if not event_timestamp:
+        return UNKNOWN_RECENCY_BIAS
+    try:
+        parsed = datetime.fromisoformat(event_timestamp.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return UNKNOWN_RECENCY_BIAS
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    age_days = (now - parsed).total_seconds() / 86400.0
+    if age_days <= 0:
+        return 1.0
+    if half_life_days <= 0:
+        return 0.0
+    return float(2.0 ** (-age_days / half_life_days))
 
 
 # Bias table by event.kind. Higher = "more like a raw source turn"; lower =
@@ -92,6 +135,7 @@ class WaveFeatures:
     wave_early: float
     channel_bias: float
     event_kind_bias: float = UNKNOWN_EVENT_KIND_BIAS
+    recency_bias: float = UNKNOWN_RECENCY_BIAS
 
     def as_vector(self) -> tuple[float, ...]:
         return (
@@ -102,6 +146,7 @@ class WaveFeatures:
             self.wave_early,
             self.channel_bias,
             self.event_kind_bias,
+            self.recency_bias,
         )
 
 
@@ -182,6 +227,7 @@ class LinearReranker:
                 "wave_early": 0.0,
                 "channel_bias": 0.05,
                 "event_kind_bias": 0.0,
+                "recency_bias": 0.0,
             }
         )
 
@@ -212,6 +258,33 @@ class LinearReranker:
         weights["event_kind_bias"] = 0.20
         return cls(weights=weights)
 
+    @classmethod
+    def boot_aware(cls) -> "LinearReranker":
+        """Reflection-aware weights PLUS a positive ``recency_bias`` term.
+
+        Motivated by the 2026-11-20 breathe port shadow run: boot-bundle
+        queries like "current priorities and active work threads" led
+        with months-old events because the reranker had no time-decay
+        signal. CWB's boot bundle naturally leads with the week; breathe
+        wired through willow-substrate did not until this preset.
+
+        0.30 weight is a hand-set initial value: a fresh event
+        (recency_bias ~ 1.0) gains +0.30 over a 30-day-old event
+        (recency_bias ~ 0.5, gains +0.15). The gap is enough to pull
+        this-week events above months-old ones without silencing a
+        very-high-vista_score old reference, which is the shape boot
+        bundles want.
+
+        Half-life is 30 days by default (see
+        ``DEFAULT_RECENCY_HALF_LIFE_DAYS``). Callers wanting a
+        different half-life should fit their own weights via
+        ``LinearReranker.from_dict`` after computing recency_bias with
+        their chosen ``recency_bias_for(..., half_life_days=...)``.
+        """
+        weights = dict(cls.reflection_aware().weights)
+        weights["recency_bias"] = 0.30
+        return cls(weights=weights)
+
 
 def build_wave_features(
     *,
@@ -222,6 +295,9 @@ def build_wave_features(
     wave_early_activation: float,
     hops: int,
     event_kind: str | None = None,
+    event_timestamp: str | None = None,
+    now: datetime | None = None,
+    recency_half_life_days: float = DEFAULT_RECENCY_HALF_LIFE_DAYS,
 ) -> WaveFeatures:
     """Assemble a WaveFeatures from raw per-candidate signals.
 
@@ -234,6 +310,12 @@ def build_wave_features(
     that do not pass the kind working exactly as before (feature stays
     at 0.5 for every candidate, so a reranker with weight 0 on this
     feature ranks identically).
+
+    ``event_timestamp`` feeds the ``recency_bias`` feature via
+    ``recency_bias_for``; unknown or None resolves to the neutral 0.5
+    midpoint, so existing callers that do not pass a timestamp keep the
+    same behaviour (feature stays at 0.5 for every candidate; a
+    reranker with weight 0 on recency ranks identically).
     """
 
     def _clip(value: float) -> float:
@@ -252,6 +334,11 @@ def build_wave_features(
             else 0.0
         ),
         event_kind_bias=event_kind_bias_for(event_kind),
+        recency_bias=recency_bias_for(
+            event_timestamp,
+            now=now,
+            half_life_days=recency_half_life_days,
+        ),
     )
 
 
@@ -265,13 +352,16 @@ def score_candidates(
 
 
 __all__ = [
+    "DEFAULT_RECENCY_HALF_LIFE_DAYS",
     "EVENT_KIND_BIAS",
     "FEATURE_NAMES",
     "LinearReranker",
     "Reranker",
     "UNKNOWN_EVENT_KIND_BIAS",
+    "UNKNOWN_RECENCY_BIAS",
     "WaveFeatures",
     "build_wave_features",
     "event_kind_bias_for",
+    "recency_bias_for",
     "score_candidates",
 ]

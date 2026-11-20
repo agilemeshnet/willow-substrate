@@ -44,7 +44,7 @@ class WaveFeaturesTests(unittest.TestCase):
         vector = features.as_vector()
         self.assertEqual(len(vector), len(FEATURE_NAMES))
         self.assertEqual(
-            vector, (0.10, 0.20, 0.30, 0.40, 0.50, 1.00, 0.70),
+            vector, (0.10, 0.20, 0.30, 0.40, 0.50, 1.00, 0.70, 0.5),
         )
 
     def test_event_kind_bias_defaults_to_neutral_when_omitted(self):

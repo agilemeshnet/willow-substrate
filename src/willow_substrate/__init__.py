@@ -6,11 +6,14 @@ from willow_substrate.events import Event, EventHit
 from willow_substrate.facts import FactCheckResult, FactLedger, FactState
 from willow_substrate.foveation import FoveationResult, Foveator
 from willow_substrate.readout import (
+    DEFAULT_RECENCY_HALF_LIFE_DAYS,
     FEATURE_NAMES,
     LinearReranker,
     Reranker,
+    UNKNOWN_RECENCY_BIAS,
     WaveFeatures,
     build_wave_features,
+    recency_bias_for,
     score_candidates,
 )
 from willow_substrate.research import Citation, ResearchLedger, ResearchState
