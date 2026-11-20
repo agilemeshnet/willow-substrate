@@ -1,0 +1,300 @@
+"""Tests for willow_substrate.backends.brain.BrainEventStore.
+
+Unit tests use a FakeGraphClient that returns canned Cypher rows; no live
+Brain is contacted. One opt-in live test runs against a real GraphClient
+when ``WILLOW_BRAIN_LIVE_TEST=1`` is set in the environment.
+"""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from willow_substrate.backends.brain import (
+    BrainEventStore,
+    BrainEventStoreConfig,
+    DEFAULT_BRAIN_QUERIES,
+    ReadOnlyBrainError,
+)
+
+
+class FakeGraphClient:
+    """Return pre-canned rows for the two DEFAULT_BRAIN_QUERIES."""
+
+    def __init__(self, diary: list[dict] | None = None, dawn: list[dict] | None = None):
+        self.diary = diary or []
+        self.dawn = dawn or []
+        self.calls: list[str] = []
+
+    def run(self, query: str, parameters: dict | None = None):
+        self.calls.append(query)
+        if "MATCH (d:DiaryEntry)" in query:
+            return self.diary
+        if "MATCH (d:DawnSummation)" in query:
+            return self.dawn
+        return []
+
+
+def _diary_row(eid: str, actor: str, head: str, body: str, ts: str) -> dict:
+    return {"eid": eid, "actor": actor, "head": head, "body": body, "ts": ts}
+
+
+def _dawn_row(eid: str, actor: str, head: str, body: str, ts: str) -> dict:
+    return {"eid": eid, "actor": actor, "head": head, "body": body, "ts": ts}
+
+
+# ---- Construction + lazy load ---------------------------------------------
+
+
+def test_construction_does_not_query():
+    client = FakeGraphClient()
+    store = BrainEventStore(client)
+    assert client.calls == []
+    assert store._events is None
+
+
+def test_count_triggers_populate():
+    client = FakeGraphClient(diary=[_diary_row("d1", "peter", "note", "body", "2026-11-20T10:00:00Z")])
+    store = BrainEventStore(client)
+    assert store.count() == 1
+    assert len(client.calls) == 2  # one for diary, one for dawn
+
+
+def test_rebuild_forces_requery():
+    client = FakeGraphClient(diary=[_diary_row("d1", "peter", "note", "body", "2026-11-20T10:00:00Z")])
+    store = BrainEventStore(client)
+    store.count()
+    store.rebuild()
+    store.count()
+    assert len(client.calls) == 4  # populated twice
+
+
+# ---- Node -> Event mapping ------------------------------------------------
+
+
+def test_diary_row_maps_to_note_event():
+    client = FakeGraphClient(
+        diary=[_diary_row("d1", "peter", "closed the house-mend", "memory.db rebuilt", "2026-11-17T09:00:00Z")],
+    )
+    store = BrainEventStore(client)
+    events = store.events(limit=10)
+    assert len(events) == 1
+    event = events[0]
+    assert event.id == "brain-note-d1"
+    assert event.kind == "note"
+    assert event.actor == "peter"
+    assert "closed the house-mend" in event.content
+    assert "memory.db rebuilt" in event.content
+    assert event.session_id == "brain"
+    assert event.metadata["source"] == "brain"
+    assert event.metadata["brain_element_id"] == "d1"
+
+
+def test_dawn_row_maps_to_summation_event():
+    client = FakeGraphClient(
+        dawn=[_dawn_row("w1", "Willow-Dream", "what landed", "memory held", "2026-11-18T12:00:00Z")],
+    )
+    store = BrainEventStore(client)
+    events = store.events(limit=10)
+    assert len(events) == 1
+    assert events[0].id == "brain-summation-w1"
+    assert events[0].kind == "summation"
+    assert events[0].actor == "Willow-Dream"
+
+
+def test_rows_without_timestamp_are_skipped():
+    client = FakeGraphClient(
+        diary=[
+            _diary_row("d1", "peter", "has ts", "body", "2026-11-20T10:00:00Z"),
+            _diary_row("d2", "peter", "no ts", "body", ""),
+            _diary_row("d3", "peter", "null ts", "body", None),
+        ],
+    )
+    store = BrainEventStore(client)
+    assert store.count() == 1
+    assert store.get("brain-note-d1") is not None
+    assert store.get("brain-note-d2") is None
+    assert store.get("brain-note-d3") is None
+
+
+def test_rows_without_content_are_skipped():
+    client = FakeGraphClient(
+        diary=[
+            _diary_row("d1", "peter", "", "", "2026-11-20T10:00:00Z"),
+            _diary_row("d2", "peter", "has head", "", "2026-11-20T11:00:00Z"),
+        ],
+    )
+    store = BrainEventStore(client)
+    assert store.count() == 1
+    assert store.get("brain-note-d2") is not None
+
+
+# ---- events() filters -----------------------------------------------------
+
+
+def test_events_returned_most_recent_first_by_default():
+    client = FakeGraphClient(
+        diary=[
+            _diary_row("d1", "peter", "earlier", "body1", "2026-11-10T10:00:00Z"),
+            _diary_row("d2", "peter", "later", "body2", "2026-11-20T10:00:00Z"),
+        ],
+    )
+    store = BrainEventStore(client)
+    events = store.events(limit=10)
+    assert events[0].id == "brain-note-d2"
+    assert events[1].id == "brain-note-d1"
+
+
+def test_events_ascending_reverses():
+    client = FakeGraphClient(
+        diary=[
+            _diary_row("d1", "peter", "earlier", "body", "2026-11-10T10:00:00Z"),
+            _diary_row("d2", "peter", "later", "body", "2026-11-20T10:00:00Z"),
+        ],
+    )
+    store = BrainEventStore(client)
+    events = store.events(limit=10, ascending=True)
+    assert events[0].id == "brain-note-d1"
+
+
+def test_events_kind_filter():
+    client = FakeGraphClient(
+        diary=[_diary_row("d1", "peter", "h", "b", "2026-11-20T10:00:00Z")],
+        dawn=[_dawn_row("w1", "w", "h", "b", "2026-11-20T11:00:00Z")],
+    )
+    store = BrainEventStore(client)
+    assert len(store.events(limit=10, kind="note")) == 1
+    assert len(store.events(limit=10, kind="summation")) == 1
+    assert len(store.events(limit=10)) == 2
+
+
+def test_events_since_filter():
+    client = FakeGraphClient(
+        diary=[
+            _diary_row("d1", "peter", "old", "b", "2026-01-01T00:00:00Z"),
+            _diary_row("d2", "peter", "new", "b", "2026-11-20T10:00:00Z"),
+        ],
+    )
+    store = BrainEventStore(client)
+    events = store.events(limit=10, since="2026-06-01T00:00:00+00:00")
+    assert len(events) == 1
+    assert events[0].id == "brain-note-d2"
+
+
+def test_events_limit_respected():
+    client = FakeGraphClient(
+        diary=[
+            _diary_row(f"d{i}", "peter", f"h{i}", "b", f"2026-11-{i:02d}T10:00:00Z")
+            for i in range(1, 6)
+        ],
+    )
+    store = BrainEventStore(client)
+    assert len(store.events(limit=3)) == 3
+
+
+# ---- search ---------------------------------------------------------------
+
+
+def test_search_matches_content():
+    client = FakeGraphClient(
+        diary=[
+            _diary_row("d1", "peter", "stroke six", "Opus 5 revert", "2026-07-31T10:00:00Z"),
+            _diary_row("d2", "peter", "house-mend", "memory rebuilt", "2026-11-17T09:00:00Z"),
+        ],
+    )
+    store = BrainEventStore(client)
+    hits = store.search("stroke")
+    assert len(hits) == 1
+    assert hits[0].event.id == "brain-note-d1"
+
+
+def test_search_empty_query_returns_empty():
+    client = FakeGraphClient(diary=[_diary_row("d1", "peter", "h", "b", "2026-11-20T10:00:00Z")])
+    store = BrainEventStore(client)
+    assert store.search("") == []
+
+
+# ---- Write path refuses ---------------------------------------------------
+
+
+def test_append_raises():
+    store = BrainEventStore(FakeGraphClient())
+    with pytest.raises(ReadOnlyBrainError):
+        store.append("content", actor="x", kind="note", session_id="s")
+
+
+def test_append_idempotent_raises():
+    store = BrainEventStore(FakeGraphClient())
+    with pytest.raises(ReadOnlyBrainError):
+        store.append_idempotent("content", actor="x", kind="note", session_id="s")
+
+
+def test_correct_raises():
+    store = BrainEventStore(FakeGraphClient())
+    with pytest.raises(ReadOnlyBrainError):
+        store.correct("id", "content", actor="x")
+
+
+# ---- verify ---------------------------------------------------------------
+
+
+def test_verify_is_trivially_true():
+    client = FakeGraphClient(
+        diary=[_diary_row("d1", "peter", "h", "b", "2026-11-20T10:00:00Z")],
+    )
+    store = BrainEventStore(client)
+    ok, count, err = store.verify()
+    assert ok is True
+    assert count == 1
+    assert err is None
+
+
+# ---- Config overrides ------------------------------------------------------
+
+
+def test_custom_queries_override_defaults():
+    custom = {"custom": "MATCH (d:Fake) RETURN d"}
+    client = FakeGraphClient()
+    store = BrainEventStore(client, config=BrainEventStoreConfig(queries=custom))
+    store.count()
+    assert client.calls == ["MATCH (d:Fake) RETURN d"]
+
+
+def test_default_queries_use_firewall_safe_cypher():
+    """The baked queries MUST be read-only.
+
+    Catches the destructive-keyword classes the review checklist bans.
+    """
+    forbidden = ("CREATE", "MERGE", "SET ", "DELETE", "DETACH", "DROP", "REMOVE")
+    for query in DEFAULT_BRAIN_QUERIES.values():
+        upper = query.upper()
+        for keyword in forbidden:
+            assert keyword not in upper, f"query contains {keyword!r}: {query}"
+
+
+# ---- Opt-in live test ------------------------------------------------------
+
+
+@pytest.mark.skipif(
+    os.environ.get("WILLOW_BRAIN_LIVE_TEST") != "1",
+    reason="opt-in live test; set WILLOW_BRAIN_LIVE_TEST=1 to enable",
+)
+def test_live_brain_read():
+    """Smoke against the real Brain. Requires GraphClient + firewall up."""
+    try:
+        from core.clients.graph_client import GraphClient
+    except ImportError:
+        pytest.skip("GraphClient from MSG not importable in this process")
+    client = GraphClient(agent_id="willow-substrate-reader-test")
+    try:
+        store = BrainEventStore(client)
+        count = store.count()
+        assert count >= 0
+        if count > 0:
+            events = store.events(limit=3)
+            assert len(events) <= 3
+            for event in events:
+                assert event.content
+                assert event.timestamp
+    finally:
+        client.close()
