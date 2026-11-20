@@ -135,7 +135,7 @@ def test_reflection_aware_preset_keeps_recency_at_zero():
 
 def test_boot_aware_preset_adds_recency_weight():
     r = LinearReranker.boot_aware()
-    assert r.weights["recency_bias"] == 0.30
+    assert r.weights["recency_bias"] == 0.50
     assert r.weights["event_kind_bias"] == 0.20
     assert r.weights["vista_score"] == 0.65
 

@@ -268,12 +268,14 @@ class LinearReranker:
         signal. CWB's boot bundle naturally leads with the week; breathe
         wired through willow-substrate did not until this preset.
 
-        0.30 weight is a hand-set initial value: a fresh event
-        (recency_bias ~ 1.0) gains +0.30 over a 30-day-old event
-        (recency_bias ~ 0.5, gains +0.15). The gap is enough to pull
-        this-week events above months-old ones without silencing a
-        very-high-vista_score old reference, which is the shape boot
-        bundles want.
+        0.50 weight: a fresh event (recency_bias ~ 1.0) gains +0.50 over
+        a 30-day-old event (recency_bias ~ 0.5, gains +0.25). The first
+        iteration at 0.30 was too light; Willow's shadow probe showed
+        April entries still making the top-5 on word match. 0.50 widens
+        the gap enough to push multi-month-old events out of the top-K
+        for boot queries without silencing a very-high-vista_score old
+        reference (a live rule or standing memory can still win when its
+        vista_score is strong).
 
         Half-life is 30 days by default (see
         ``DEFAULT_RECENCY_HALF_LIFE_DAYS``). Callers wanting a
@@ -282,7 +284,7 @@ class LinearReranker:
         their chosen ``recency_bias_for(..., half_life_days=...)``.
         """
         weights = dict(cls.reflection_aware().weights)
-        weights["recency_bias"] = 0.30
+        weights["recency_bias"] = 0.50
         return cls(weights=weights)
 
 

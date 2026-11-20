@@ -214,6 +214,27 @@ def test_search_empty_query_returns_empty():
     assert store.search("") == []
 
 
+def test_search_breaks_ties_newest_first():
+    """Equal match counts tie-break on timestamp, newest first.
+
+    Fix for Willow's 2026-11-20 review nit 1 (was oldest-first).
+    """
+    client = FakeGraphClient(
+        diary=[
+            _diary_row("d1", "peter", "shared term here", "body", "2026-01-01T00:00:00Z"),
+            _diary_row("d2", "peter", "shared term here", "body", "2026-11-20T00:00:00Z"),
+            _diary_row("d3", "peter", "shared term here", "body", "2026-06-15T00:00:00Z"),
+        ],
+    )
+    store = BrainEventStore(client)
+    hits = store.search("shared")
+    assert [h.event.id for h in hits] == [
+        "brain-note-d2",
+        "brain-note-d3",
+        "brain-note-d1",
+    ]
+
+
 # ---- Write path refuses ---------------------------------------------------
 
 

@@ -112,7 +112,6 @@ def _event_hash_for(event_id: str, content: str) -> str:
 class BrainEventStoreConfig:
     """Tweakables for a BrainEventStore construction."""
 
-    agent_id: str = "willow-substrate-reader"
     queries: dict[str, str] | None = None
     actor_default: str = "brain"
     max_events: int | None = None
@@ -265,7 +264,7 @@ class BrainEventStore:
             matches = sum(1 for term in terms if term in content_lower)
             if matches:
                 hits.append((event, matches))
-        hits.sort(key=lambda pair: (-pair[1], pair[0].timestamp), reverse=False)
+        hits.sort(key=lambda pair: (pair[1], pair[0].timestamp), reverse=True)
         hits = hits[:max(0, limit)]
         return [
             EventHit(event=event, score=1.0 / (index + 1), source="brain-fts-fallback")
