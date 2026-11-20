@@ -249,5 +249,89 @@ class HybridReadoutWiringTests(unittest.TestCase):
         self.assertIsNotNone(backend.reranker)
 
 
+class HybridRerankFusedTopTests(unittest.TestCase):
+    """rerank_fused_top flag; pins Willow's 2026-11-20 strict-order case.
+
+    Without the flag, a composed_engram leading the sparse arm ties with
+    a fresh note leading the BM25 arm (both land at RRF score
+    1/(60+1)), and no reranker weight breaks the tie because the sparse
+    reranker was already applied upstream of fusion. With the flag set,
+    the reranker scores every fused candidate and the sort
+    (rrf_score, reranker_score) places the engram first.
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.home = Path(self.temp.name)
+        self.store = EventStore(self.home)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _seed_tie_case(self):
+        """Two candidates engineered to collide on RRF:
+        - Old composed_engram carrying the conclusion "warble channel".
+        - Fresh note carrying "infrastructure sweep warble channel".
+        Both will share lexical terms so both arms surface both; the
+        reranker should decide the top slot.
+        """
+        from datetime import datetime, timezone, timedelta
+        now = datetime.now(timezone.utc)
+        year_ago = (now - timedelta(days=365)).isoformat()
+        self.store.append(
+            "warble channel carries the composed conclusion",
+            actor="Willow-Engram",
+            kind="composed_engram",
+            session_id="brain",
+            timestamp=year_ago,
+        )
+        self.store.append(
+            "infrastructure sweep note mentions warble channel today",
+            actor="peter",
+            kind="note",
+            session_id="doozer",
+            timestamp=now.isoformat(),
+        )
+
+    def test_boot_aware_turns_on_rerank_fused_top_by_default(self):
+        backend = HybridRecallBackend(self.store, use_boot_aware_readout=True)
+        self.assertTrue(backend.rerank_fused_top)
+        self.assertIsNotNone(backend.reranker)
+
+    def test_other_presets_leave_rerank_fused_top_off(self):
+        """LoCoMo configurations keep the flag off so the +22% headline
+        measurement stays bit-for-bit stable."""
+        self.assertFalse(
+            HybridRecallBackend(self.store, use_readout=True).rerank_fused_top
+        )
+        self.assertFalse(
+            HybridRecallBackend(
+                self.store, use_reflection_aware_readout=True
+            ).rerank_fused_top
+        )
+        self.assertFalse(HybridRecallBackend(self.store).rerank_fused_top)
+
+    def test_explicit_rerank_fused_top_overrides_default(self):
+        backend = HybridRecallBackend(
+            self.store,
+            use_boot_aware_readout=True,
+            rerank_fused_top=False,
+        )
+        self.assertFalse(backend.rerank_fused_top)
+
+    def test_composed_engram_strictly_beats_fresh_note_through_hybrid(self):
+        """The pinned case: composed_engram first, not tied."""
+        self._seed_tie_case()
+        backend = HybridRecallBackend(self.store, use_boot_aware_readout=True)
+        result = backend.query("warble channel", limit=5)
+        self.assertGreater(len(result.evidence), 0)
+        kinds = [item.event.kind for item in result.evidence]
+        self.assertEqual(
+            kinds[0],
+            "composed_engram",
+            f"expected composed_engram first; got {kinds}",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

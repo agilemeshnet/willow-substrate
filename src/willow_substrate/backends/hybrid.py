@@ -192,6 +192,7 @@ class HybridRecallBackend:
         use_readout: bool = False,
         use_reflection_aware_readout: bool = False,
         use_boot_aware_readout: bool = False,
+        rerank_fused_top: bool | None = None,
     ):
         """Hybrid RRF-fused sparse + BM25 (+ optional dense) backend.
 
@@ -205,6 +206,16 @@ class HybridRecallBackend:
           source turns beat cannibalising meditations in the top-K).
         - else ``use_readout=True`` -> ``LinearReranker.default()``.
         - else no reranker.
+
+        ``rerank_fused_top`` (default: True when boot_aware, else False):
+        when True AND a reranker is set, the reranker scores every event
+        in the fused top-K and the result is re-sorted by
+        (rrf_score, reranker_score) descending. The reranker therefore
+        acts as a tie-breaker across RRF ties; the primary ordering is
+        unchanged. Motivated by Willow's 2026-11-20 shadow run: without
+        this, the reranker only shapes the sparse arm, and a candidate
+        that leads both sparse and BM25 ties with a candidate that
+        leads only one, so no kind / recency weight can break the tie.
         """
         if k_rrf < 1:
             raise ValueError("k_rrf must be positive")
@@ -221,6 +232,10 @@ class HybridRecallBackend:
                 from willow_substrate.readout import LinearReranker
                 reranker = LinearReranker.default()
         self.reranker = reranker
+        if rerank_fused_top is None:
+            self.rerank_fused_top = bool(use_boot_aware_readout)
+        else:
+            self.rerank_fused_top = bool(rerank_fused_top)
         sparse_kwargs = {}
         if max_events is not None:
             sparse_kwargs["max_events"] = max_events
@@ -293,6 +308,36 @@ class HybridRecallBackend:
             event.id: event
             for event in self.store.events(limit=10_000, active_only=True)
         }
+
+        # Optional tie-breaker: when ``rerank_fused_top`` is set, score
+        # every fused candidate with the reranker and re-sort by
+        # (rrf_score, reranker_score) descending. The sparse arm already
+        # applied the reranker internally; this pass extends the reranker's
+        # reach to candidates that only came in through BM25 / dense, so an
+        # RRF tie breaks on kind + recency instead of insertion order.
+        # Motivated by Willow's 2026-11-20 shadow run on "spatial in
+        # temporal out ledger catches it".
+        if self.rerank_fused_top and self.reranker is not None and fused:
+            from willow_substrate.readout import build_wave_features
+            rescored: list[tuple[str, float, float]] = []
+            for event_id, rrf_score in fused:
+                event = active_events.get(event_id)
+                if event is None:
+                    rescored.append((event_id, rrf_score, 0.0))
+                    continue
+                features = build_wave_features(
+                    vista_score=0.0,
+                    wave_score=0.0,
+                    wave_peak=0.0,
+                    wave_hop_of_peak_index=0,
+                    wave_early_activation=0.0,
+                    hops=max(1, wave_hops),
+                    event_kind=event.kind,
+                    event_timestamp=event.timestamp,
+                )
+                rescored.append((event_id, rrf_score, float(self.reranker.score(features))))
+            rescored.sort(key=lambda row: (row[1], row[2]), reverse=True)
+            fused = [(event_id, rrf_score) for event_id, rrf_score, _ in rescored]
         evidence = [
             VistaEvidence(
                 event=active_events[eid],

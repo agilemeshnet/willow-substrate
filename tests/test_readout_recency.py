@@ -229,8 +229,11 @@ def test_composed_engram_recency_is_fixed_at_one_regardless_of_age():
 
 def test_composed_engram_beats_fresh_note_on_boot_aware_tie():
     """Boot_aware preset: a one-year-old composed engram tied on
-    vista/wave with a fresh note should at least tie on recency
-    (both at 1.0) rather than lose to the note's recency advantage.
+    vista/wave with a fresh note gets exempt recency_bias=1.0; the
+    note gets 1.0 too for being fresh. event_kind_bias is equal (both
+    1.0). Scores are equal in feature-space; see
+    test_composed_engram_strictly_beats_fresh_note_through_hybrid for
+    the strict-order contract that the fused-top rerank provides.
     """
     now = datetime(2026, 11, 20, tzinfo=timezone.utc)
 
