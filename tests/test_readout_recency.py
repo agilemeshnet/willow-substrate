@@ -202,6 +202,83 @@ def test_boot_aware_ranks_fresh_above_old():
     assert r.score(fresh) > r.score(old)
 
 
+def test_composed_engram_recency_is_fixed_at_one_regardless_of_age():
+    """A composed_engram event is a vetted conclusion; it does not age.
+
+    Willow's 2026-11-20 follow-up on the "spatial in temporal out ledger
+    catches it" tie: the fresh note was winning on recency over an old
+    composed engram even though the engram should carry the conclusion.
+    Fix is a kind-gated short-circuit on recency_bias.
+    """
+    now = datetime(2026, 11, 20, tzinfo=timezone.utc)
+
+    very_old = (now - timedelta(days=365)).isoformat()
+    wf_old_engram = build_wave_features(
+        vista_score=0.5,
+        wave_score=0.5,
+        wave_peak=0.5,
+        wave_hop_of_peak_index=1,
+        wave_early_activation=0.3,
+        hops=4,
+        event_kind="composed_engram",
+        event_timestamp=very_old,
+        now=now,
+    )
+    assert wf_old_engram.recency_bias == 1.0
+
+
+def test_composed_engram_beats_fresh_note_on_boot_aware_tie():
+    """Boot_aware preset: a one-year-old composed engram tied on
+    vista/wave with a fresh note should at least tie on recency
+    (both at 1.0) rather than lose to the note's recency advantage.
+    """
+    now = datetime(2026, 11, 20, tzinfo=timezone.utc)
+
+    very_old = (now - timedelta(days=365)).isoformat()
+    engram = build_wave_features(
+        vista_score=0.5,
+        wave_score=0.5,
+        wave_peak=0.5,
+        wave_hop_of_peak_index=1,
+        wave_early_activation=0.3,
+        hops=4,
+        event_kind="composed_engram",
+        event_timestamp=very_old,
+        now=now,
+    )
+    fresh_note = build_wave_features(
+        vista_score=0.5,
+        wave_score=0.5,
+        wave_peak=0.5,
+        wave_hop_of_peak_index=1,
+        wave_early_activation=0.3,
+        hops=4,
+        event_kind="note",
+        event_timestamp=now.isoformat(),
+        now=now,
+    )
+    r = LinearReranker.boot_aware()
+    assert r.score(engram) >= r.score(fresh_note)
+
+
+def test_note_still_ages_in_boot_aware():
+    """Sanity: ordinary notes (not exempt) still age."""
+    now = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    fresh = build_wave_features(
+        vista_score=0.5, wave_score=0.5, wave_peak=0.5,
+        wave_hop_of_peak_index=1, wave_early_activation=0.3, hops=4,
+        event_kind="note", event_timestamp=now.isoformat(), now=now,
+    )
+    old = build_wave_features(
+        vista_score=0.5, wave_score=0.5, wave_peak=0.5,
+        wave_hop_of_peak_index=1, wave_early_activation=0.3, hops=4,
+        event_kind="note",
+        event_timestamp=(now - timedelta(days=180)).isoformat(),
+        now=now,
+    )
+    assert fresh.recency_bias > old.recency_bias
+
+
 def test_default_preset_insensitive_to_recency():
     now = datetime(2026, 11, 20, tzinfo=timezone.utc)
     fresh = build_wave_features(

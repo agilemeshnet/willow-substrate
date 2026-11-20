@@ -49,6 +49,13 @@ FEATURE_NAMES: tuple[str, ...] = (
 DEFAULT_RECENCY_HALF_LIFE_DAYS: float = 30.0
 UNKNOWN_RECENCY_BIAS: float = 0.5
 
+# Event kinds that do NOT age for recency scoring. Their recency_bias is
+# fixed at 1.0 regardless of event_timestamp, because the content is
+# vetted and timeless (a conclusion or a standing composition does not
+# decay the way a diary note does). Named rather than inlined so a
+# future kind can be added by extending the set.
+RECENCY_EXEMPT_KINDS: frozenset[str] = frozenset({"composed_engram"})
+
 
 def recency_bias_for(
     event_timestamp: str | None,
@@ -332,6 +339,15 @@ def build_wave_features(
     def _clip(value: float) -> float:
         return max(0.0, min(1.0, float(value)))
 
+    if event_kind and event_kind in RECENCY_EXEMPT_KINDS:
+        recency_bias_value = 1.0
+    else:
+        recency_bias_value = recency_bias_for(
+            event_timestamp,
+            now=now,
+            half_life_days=recency_half_life_days,
+        )
+
     total_hops = max(1, hops)
     return WaveFeatures(
         vista_score=_clip(vista_score),
@@ -345,11 +361,7 @@ def build_wave_features(
             else 0.0
         ),
         event_kind_bias=event_kind_bias_for(event_kind),
-        recency_bias=recency_bias_for(
-            event_timestamp,
-            now=now,
-            half_life_days=recency_half_life_days,
-        ),
+        recency_bias=recency_bias_value,
     )
 
 
@@ -367,6 +379,7 @@ __all__ = [
     "EVENT_KIND_BIAS",
     "FEATURE_NAMES",
     "LinearReranker",
+    "RECENCY_EXEMPT_KINDS",
     "Reranker",
     "UNKNOWN_EVENT_KIND_BIAS",
     "UNKNOWN_RECENCY_BIAS",
