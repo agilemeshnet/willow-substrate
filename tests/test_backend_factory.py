@@ -118,10 +118,13 @@ class FactoryVoyagePathTests(unittest.TestCase):
                 make_relational_backend(self.store, name="voyage")
 
     def test_auto_with_key_selects_voyage(self):
-        """When the extra is installed AND VOYAGE_API_KEY is set, auto picks
-        the dense backend. Constructing it does not call the API."""
+        """When the caller opts in, the extra is installed AND VOYAGE_API_KEY
+        is set, auto picks the dense backend. Constructing it does not call
+        the API."""
         with patch.dict(
-            os.environ, {"VOYAGE_API_KEY": "test-key-not-real"}, clear=False
+            os.environ,
+            {"VOYAGE_API_KEY": "test-key-not-real", "WILLOW_ALLOW_VOYAGE": "1"},
+            clear=False,
         ):
             os.environ.pop("WILLOW_BACKEND", None)
             self.assertEqual(active_backend_name(), "voyage")
@@ -131,6 +134,17 @@ class FactoryVoyagePathTests(unittest.TestCase):
             self.assertTrue(hasattr(backend, "query"))
             # And it is not a bare VistaBackend.
             self.assertNotIsInstance(backend, VistaBackend)
+
+    def test_auto_with_key_but_no_opt_in_stays_sparse(self):
+        """A VOYAGE_API_KEY alone is not consent; auto keeps the sparse floor."""
+        with patch.dict(
+            os.environ, {"VOYAGE_API_KEY": "test-key-not-real"}, clear=False
+        ):
+            os.environ.pop("WILLOW_BACKEND", None)
+            os.environ.pop("WILLOW_ALLOW_VOYAGE", None)
+            self.assertEqual(active_backend_name(), "sparse")
+            backend = make_relational_backend(self.store)
+            self.assertIsInstance(backend, VistaBackend)
 
 
 class ActiveBackendNameTests(unittest.TestCase):

@@ -46,8 +46,8 @@ Seven configurations, each declared in `benchmarks/locomo/configs/`:
 |---|---|---|
 | `recent-only` | `recent-only` | Naive recency baseline (return the K newest events, ignore the query). Floor. |
 | `sparse` | `sparse` | Zero-dep VistaBackend (TF-IDF-shaped features + reference beams). |
-| `hybrid-no-dense` | `hybrid` (VOYAGE_API_KEY unset) | RRF fusion of sparse + BM25 only. Test whether rank fusion alone lifts recall over sparse. |
-| `hybrid-voyage` | `hybrid` (with VOYAGE_API_KEY) | Full RRF: sparse + BM25 + real Voyage-4 dense embeddings. |
+| `hybrid-no-dense` | `hybrid` (WILLOW_ALLOW_VOYAGE or VOYAGE_API_KEY unset) | RRF fusion of sparse + BM25 only. Test whether rank fusion alone lifts recall over sparse. |
+| `hybrid-voyage` | `hybrid` (with VOYAGE_API_KEY and WILLOW_ALLOW_VOYAGE=1) | Full RRF: sparse + BM25 + real Voyage-4 dense embeddings. |
 | `oracle` | `oracle` | Upper bound: always returns the gold turns. Any real backend that beats this is bug-shaped. |
 | `bm25` | (see notes) | Pure BM25 baseline for RRF-vs-fusion decomposition. Follow-up: needs a `bm25` factory backend. |
 | `contextbuilder` | (default) | Compare current vs proposed global-salience/reranked ContextBuilder. Follow-up. |
@@ -95,7 +95,8 @@ done
 python -m benchmarks.locomo.score results/*.json
 ```
 
-The `hybrid_voyage` config requires `VOYAGE_API_KEY` and will make real
+The `hybrid_voyage` config requires `VOYAGE_API_KEY` plus
+`WILLOW_ALLOW_VOYAGE=1` and will make real
 Voyage-4 API calls. Free tier covers a typical LoCoMo run; still, this
 is the money-gated row and gets explicit go before firing in CI.
 

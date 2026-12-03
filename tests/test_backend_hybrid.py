@@ -78,6 +78,37 @@ class HybridBackendTests(unittest.TestCase):
             f"expected RRF trace line, got {result.trace}",
         )
 
+    def test_key_without_opt_in_means_no_dense(self):
+        """A VOYAGE_API_KEY alone must not activate the dense arm, because
+        Voyage receives the event text. That takes WILLOW_ALLOW_VOYAGE=1."""
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(
+            os.environ, {"VOYAGE_API_KEY": "test-key-not-real"}, clear=False
+        ):
+            os.environ.pop("WILLOW_ALLOW_VOYAGE", None)
+            backend = HybridRecallBackend(self.store)
+            self.assertIsNone(backend.dense)
+
+    def test_key_with_opt_in_activates_dense(self):
+        """WILLOW_ALLOW_VOYAGE=1 plus a key activates the Voyage dense arm.
+        Constructing it does not call the API."""
+        import os
+        from unittest.mock import patch
+
+        try:
+            import willow_substrate.backends.vista_voyage  # noqa: F401
+        except ImportError:
+            self.skipTest("[vista] extra not installed")
+        with patch.dict(
+            os.environ,
+            {"VOYAGE_API_KEY": "test-key-not-real", "WILLOW_ALLOW_VOYAGE": "1"},
+            clear=False,
+        ):
+            backend = HybridRecallBackend(self.store)
+            self.assertIsNotNone(backend.dense)
+
     def test_hybrid_degrades_gracefully_without_dense(self):
         """No VOYAGE_API_KEY means no dense sub-backend; hybrid must still
         return meaningful results from sparse + BM25."""

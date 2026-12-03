@@ -47,9 +47,13 @@ The factory's resolution rules:
 
 1. Explicit `name=` argument (or `--backend` CLI flag) wins.
 2. Else the `WILLOW_BACKEND` env var (`voyage`, `sparse`, or `auto`).
-3. Else `auto`: return the Voyage dense backend when the `[vista]` extra is
-   importable AND `VOYAGE_API_KEY` is set; fall back to the dependency-free
-   sparse backend otherwise.
+3. Else `auto`: return the Voyage dense backend when `WILLOW_ALLOW_VOYAGE=1`
+   is set, the `[vista]` extra is importable AND `VOYAGE_API_KEY` is set;
+   fall back to the dependency-free sparse backend otherwise.
+
+Voyage receives the event text, and a key in the environment is not
+consent to send it. Auto mode therefore needs the explicit opt-in
+`WILLOW_ALLOW_VOYAGE=1` as well as the key.
 
 Auto only activates the dense backend when a working configuration exists,
 so `pip install -e ".[vista]"` does not turn a working sparse
@@ -88,8 +92,9 @@ backend produced the surround.
 ### `hybrid` — Reciprocal Rank Fusion of sparse + BM25 + optional dense
 
 Always available; no extras required for the sparse + BM25 half. When
-`[vista]` is installed and `VOYAGE_API_KEY` is set, the dense sub-backend
-joins the fusion. Cormack et al. 2009 (SIGIR) RRF with k=60. Concrete
+`WILLOW_ALLOW_VOYAGE=1` is set, `[vista]` is installed and `VOYAGE_API_KEY`
+is set, the dense sub-backend joins the fusion. Passing `dense=` to
+`HybridRecallBackend` chooses the dense arm explicitly. Cormack et al. 2009 (SIGIR) RRF with k=60. Concrete
 module: `willow_substrate.backends.hybrid.HybridRecallBackend`.
 
 Fuses ranks, not scores, so the fusion is stable across sub-backends that

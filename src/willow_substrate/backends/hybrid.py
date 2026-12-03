@@ -172,10 +172,11 @@ class HybridRecallBackend:
     produces the same VistaResult shape so context / foveation / CLI
     consume it unchanged.
 
-    Instantiate the dense sub-backend explicitly (via ``dense=``) or let
-    the constructor auto-detect the Voyage backend when the [vista]
-    extra is installed and VOYAGE_API_KEY is set. Without dense, hybrid
-    falls back to fusing sparse + BM25.
+    Pass the dense sub-backend explicitly via ``dense=``. The constructor
+    auto-detects the Voyage backend only when WILLOW_ALLOW_VOYAGE=1 is
+    set, the [vista] extra is installed and VOYAGE_API_KEY is set,
+    because Voyage receives the event text. Without dense, hybrid falls
+    back to fusing sparse + BM25.
     """
 
     def __init__(
@@ -385,10 +386,12 @@ class HybridRecallBackend:
 
 
 def _auto_dense(store: EventStore):
-    """Return an initialised dense backend if [vista] extra + key both present."""
+    """Return an initialised dense backend if opted in, with [vista] extra + key present."""
     import os
 
-    if not os.environ.get("VOYAGE_API_KEY"):
+    from willow_substrate.backends.factory import voyage_opted_in
+
+    if not voyage_opted_in() or not os.environ.get("VOYAGE_API_KEY"):
         return None
     try:
         from willow_substrate.backends.vista_voyage import VoyageVistaBackend
