@@ -264,6 +264,14 @@ def test_composed_engram_cypher_filters_by_agent_and_latest_version():
     assert "SUPERSEDES" in query
 
 
+def test_composed_engram_cypher_joins_list_constituents():
+    """toString() rejects a list on Neo4j 5 and fails the whole query,
+    so list-valued constituents are joined in Cypher first."""
+    query = DEFAULT_BRAIN_QUERIES["composed_engram"]
+    assert "e.constituents IS :: LIST<ANY>" in query
+    assert "reduce(s = '', c IN e.constituents" in query
+
+
 def test_search_breaks_ties_newest_first():
     """Equal match counts tie-break on timestamp, newest first.
 
