@@ -82,6 +82,7 @@ DEFAULT_BRAIN_QUERIES: dict[str, str] = {
     # Mapped to kind="composed_engram" (not "engram"), so the EVENT_KIND_BIAS
     # 1.0 lift applies only here. The "engram" kind stays at 0.6 for the
     # auto-extracted peer-turn engrams engrams.py writes.
+    # toString() rejects lists on Neo4j 5, so list constituents are joined first.
     "composed_engram": f"""MATCH (e:Engram {{agent: 'Willow-Engram'}})
                  WHERE ({_ENGRAM_ORDER}) <> ''
                    AND NOT EXISTS {{ (newer:Engram)-[:SUPERSEDES]->(e) }}
@@ -90,6 +91,9 @@ DEFAULT_BRAIN_QUERIES: dict[str, str] = {
                         coalesce(e.name, '') AS head,
                         CASE
                           WHEN e.constituents IS NULL THEN coalesce(e.motion_towards, '')
+                          WHEN e.constituents IS :: LIST<ANY> THEN coalesce(e.motion_towards, '')
+                               + '\\n\\nConstituents: '
+                               + substring(reduce(s = '', c IN e.constituents | s + ', ' + toString(c)), 2)
                           ELSE coalesce(e.motion_towards, '')
                                + '\\n\\nConstituents: '
                                + toString(e.constituents)
